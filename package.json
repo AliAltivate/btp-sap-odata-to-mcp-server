@@ -20,6 +20,7 @@
     "inspect:mcp": "npm run build && npx @modelcontextprotocol/inspector node dist/mcp-server.js",
     "inspect": "npx @modelcontextprotocol/inspector",
     "lint": "eslint src --ext .ts",
+    "test": "node --test",
     "lint:fix": "eslint src --ext .ts --fix",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.ts\"",

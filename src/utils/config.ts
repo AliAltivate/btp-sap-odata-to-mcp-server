@@ -74,6 +74,27 @@ export class Config {
 
         // Maximum services to discover (prevents overwhelming the system)
         this.config.set('odata.maxServices', parseInt(process.env.ODATA_MAX_SERVICES || '50'));
+
+        // HTTP method whitelist for data operations (empty = all methods allowed)
+        const allowedMethods = process.env.ODATA_ALLOWED_HTTP_METHODS;
+        if (allowedMethods !== undefined) {
+            let methods: unknown;
+            try {
+                methods = JSON.parse(allowedMethods);
+                if (!Array.isArray(methods)) methods = [methods];
+            } catch {
+                methods = allowedMethods.split(',');
+            }
+            const normalized = (methods as unknown[])
+                .map(m => String(m).trim().toUpperCase())
+                .filter(m => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(m));
+            if (normalized.length === 0) {
+                console.warn(`ODATA_ALLOWED_HTTP_METHODS='${allowedMethods}' contains no valid HTTP methods; all methods remain allowed.`);
+            }
+            this.config.set('odata.allowedHttpMethods', normalized);
+        } else {
+            this.config.set('odata.allowedHttpMethods', []);
+        }
     }
 
     get<T = string>(key: string, defaultValue?: T): T {
@@ -175,6 +196,13 @@ export class Config {
      */
     getMaxServices(): number {
         return this.get('odata.maxServices', 50);
+    }
+
+    /**
+     * Get the whitelisted HTTP methods for data operations (empty = all allowed)
+     */
+    getAllowedHttpMethods(): string[] {
+        return this.get('odata.allowedHttpMethods', []);
     }
 
     /**

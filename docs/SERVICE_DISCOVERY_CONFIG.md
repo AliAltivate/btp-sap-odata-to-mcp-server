@@ -139,6 +139,25 @@ If no configuration is provided, the system uses these defaults:
 4. **Test patterns** before deployment using the CLI tool
 5. **Monitor logs** for service discovery information
 
+## Restricting HTTP Methods for Data Operations
+
+By default the server may execute any HTTP method (read, create, update, delete) against the whitelisted services. To restrict which methods data operations may use, set:
+
+```env
+# Only reads
+ODATA_ALLOWED_HTTP_METHODS=GET
+
+# Or a list (comma-separated or JSON array)
+ODATA_ALLOWED_HTTP_METHODS=GET,POST
+ODATA_ALLOWED_HTTP_METHODS='["GET","PATCH"]'
+```
+
+Notes:
+
+- Applies to data operations (`execute-sap-operation`); discovery and `$metadata` calls always remain possible.
+- If the variable is set but contains no valid method names, it is ignored (all methods stay allowed) and a warning is logged.
+- Unset means no restriction — the previous behavior.
+
 ## Troubleshooting
 
 ### No Services Discovered

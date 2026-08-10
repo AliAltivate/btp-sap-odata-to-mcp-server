@@ -56,6 +56,13 @@ export class SAPClient {
         headers?: Record<string, string>;
         isDiscovery?: boolean;
     }) {
+        if (!options.isDiscovery) {
+            const allowed = this.config.getAllowedHttpMethods();
+            if (allowed.length > 0 && !allowed.includes(options.method)) {
+                throw new Error(`HTTP method ${options.method} is not allowed by the ODATA_ALLOWED_HTTP_METHODS whitelist (allowed: ${allowed.join(', ')}). Discovery/metadata calls are not affected.`);
+            }
+        }
+
         // Use discovery destination for metadata/discovery calls, execution destination for data operations
         const destination = options.isDiscovery
             ? await this.getDiscoveryDestination()
