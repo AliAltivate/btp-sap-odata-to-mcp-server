@@ -38,6 +38,8 @@ DISABLE_READ_ENTITY_TOOL=true
 ```
 This will prevent registration of the ReadEntity tool for all entities and services.
 
+- To connect directly to an on-premise SAP system without any BTP services
+  (evaluation), see [DIRECT_ONPREMISE_CONNECTION.md](./DIRECT_ONPREMISE_CONNECTION.md).
 - The XSUAA configuration is present for future authentication support, but is not currently used.
 - You can combine these environment variables with any service discovery configuration described in `SERVICE_DISCOVERY_CONFIG.md`.
 - For more advanced configuration, see the main documentation.

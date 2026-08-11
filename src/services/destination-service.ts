@@ -15,6 +15,17 @@ export class DestinationService {
     }
 
     async initialize(): Promise<void> {
+        // Opt-in direct mode: no BTP service bindings (destination/connectivity/xsuaa)
+        // are required, so skip VCAP loading entirely. See docs/DIRECT_ONPREMISE_CONNECTION.md.
+        if (this.isDirectMode()) {
+            if (!this.config.get<string>('sap.directUrl')) {
+                throw new Error('Direct connection mode is enabled (SAP_DIRECT_MODE=true) but SAP_DIRECT_URL is not set');
+            }
+            this.logger.warn('Direct on-premise connection mode enabled (evaluation): calling SAP system URL directly with basic auth. No Cloud Connector, no XSUAA/JWT forwarding.');
+            this.logger.info('Destination service initialized successfully (direct mode)');
+            return;
+        }
+
         try {
             // Load VCAP services
             xsenv.loadEnv();
@@ -30,6 +41,13 @@ export class DestinationService {
             this.logger.error('Failed to initialize destination service:', error);
             throw error;
         }
+    }
+
+    /**
+     * Whether opt-in direct on-premise connection mode is enabled (SAP_DIRECT_MODE=true)
+     */
+    isDirectMode(): boolean {
+        return this.config.get<boolean>('sap.directMode', false);
     }
 
     /**
@@ -87,6 +105,13 @@ export class DestinationService {
             this.logger.debug('Failed to load from environment destinations:', envError);
         }
 
+        // Opt-in direct mode: bypass the BTP destination service and Cloud Connector
+        // entirely and call the SAP host URL directly with basic auth. There is no
+        // XSUAA JWT to forward, so per-user SSO is not available in this mode.
+        if (this.isDirectMode()) {
+            return this.getDirectDestination(jwtToken);
+        }
+
         try {
             // Use SAP Cloud SDK getDestination with optional JWT
             const destination = await getDestination({
@@ -102,6 +127,32 @@ export class DestinationService {
             this.logger.error('Failed to get SAP destination:', error);
             throw error;
         }
+    }
+
+    /**
+     * Build a destination that points straight at the SAP host (direct mode).
+     * Credentials come from SAP_DIRECT_URL / SAP_DIRECT_USERNAME / SAP_DIRECT_PASSWORD.
+     */
+    private getDirectDestination(jwtToken?: string): HttpDestination {
+        if (jwtToken) {
+            this.logger.warn('Direct mode: ignoring user JWT - without BTP there is no XSUAA token forwarding (no SSO)');
+        }
+
+        const url = this.config.get<string>('sap.directUrl');
+        const username = this.config.get<string>('sap.directUsername');
+        const password = this.config.get<string>('sap.directPassword');
+
+        if (!username || !password) {
+            this.logger.warn('Direct mode: SAP_DIRECT_USERNAME / SAP_DIRECT_PASSWORD not set - connecting without basic auth credentials');
+        }
+
+        this.logger.info(`Direct mode: using direct connection to ${url}`);
+        return {
+            url,
+            username,
+            password,
+            authentication: 'BasicAuthentication'
+        } as HttpDestination;
     }
 
     private getJWT(): string | undefined {

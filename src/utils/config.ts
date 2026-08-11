@@ -12,6 +12,14 @@ export class Config {
         this.config.set('sap.destinationName', process.env.SAP_DESTINATION_NAME || 'SAP_SYSTEM');
         this.config.set('sap.discoveryDestinationName', process.env.SAP_DISCOVERY_DESTINATION_NAME);
         this.config.set('sap.executionDestinationName', process.env.SAP_EXECUTION_DESTINATION_NAME);
+
+        // Opt-in direct on-premise connection mode (evaluation, see docs/DIRECT_ONPREMISE_CONNECTION.md).
+        // When enabled, the server calls the SAP host URL directly with basic auth
+        // instead of going through the BTP destination/connectivity services.
+        this.config.set('sap.directMode', process.env.SAP_DIRECT_MODE === 'true');
+        this.config.set('sap.directUrl', process.env.SAP_DIRECT_URL);
+        this.config.set('sap.directUsername', process.env.SAP_DIRECT_USERNAME);
+        this.config.set('sap.directPassword', process.env.SAP_DIRECT_PASSWORD);
         this.config.set('request.timeout', parseInt(process.env.REQUEST_TIMEOUT || '30000'));
         this.config.set('request.retries', parseInt(process.env.REQUEST_RETRIES || '3'));
         this.config.set('log.level', process.env.LOG_LEVEL || 'info');

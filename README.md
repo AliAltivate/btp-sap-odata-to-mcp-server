@@ -321,6 +321,27 @@ DISABLE_READ_ENTITY_TOOL=true
 ```
 This will prevent registration of the ReadEntity tool for all entities and services.
 
+## 🔌 Direct On-Premise Connection (Evaluation)
+
+By default the server connects to on-premise SAP systems **via SAP BTP** (Destination
+service + Connectivity service + Cloud Connector) with XSUAA OAuth2 authentication and
+per-user JWT forwarding (SSO). This remains the recommended path.
+
+An **opt-in direct mode** is available for evaluation (see
+[DIRECT_ONPREMISE_CONNECTION.md](./docs/DIRECT_ONPREMISE_CONNECTION.md)): the server
+calls the SAP host URL directly with basic auth, requiring no BTP services.
+
+```env
+SAP_DIRECT_MODE=true
+SAP_DIRECT_URL=https://sap-host.example.com:44300/sap/opu/odata
+SAP_DIRECT_USERNAME=<sap_user>
+SAP_DIRECT_PASSWORD=<sap_password>
+```
+
+Key trade-off: without BTP there is no XSUAA, hence **no JWT forwarding and no per-user
+SSO** - all operations run with the configured technical user. Use TLS and restrict
+network access to the SAP host. When `SAP_DIRECT_MODE` is unset, behavior is unchanged.
+
 ## ⚡ Quick Start
 
 - For local development and testing, see [LOCAL_RUN.md](./docs/LOCAL_RUN.md)

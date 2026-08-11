@@ -10,6 +10,7 @@
 - **[3-Level Progressive Discovery](./THREE_LEVEL_APPROACH.md)** - Core architecture (RECOMMENDED)
 - [Microsoft Copilot Compatibility](./MICROSOFT_COPILOT_COMPATIBILITY.md) - Optimizations for Copilot
 - [Service Discovery Configuration](./SERVICE_DISCOVERY_CONFIG.md) - Configuring service discovery
+- [Direct On-Premise Connection (Evaluation)](./DIRECT_ONPREMISE_CONNECTION.md) - Opt-in mode without BTP/Cloud Connector
 
 ### Legacy Documentation
 - [Two-Tool Intelligent Approach](./TWO_TOOL_INTELLIGENT_APPROACH.md) - Previous 2-tool architecture (deprecated)
