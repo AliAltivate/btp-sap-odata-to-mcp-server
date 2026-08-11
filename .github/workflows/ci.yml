@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    # package.json engines.node is ">=18.0.0" (README: "Node.js 18.x or higher").
+    # Node 18 is EOL, so we run on 20 LTS, which satisfies the floor and is
+    # still maintained.
+    strategy:
+      matrix:
+        node-version: [20]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Lint currently fails on main due to 11 KNOWN pre-existing errors.
+      # Run it for visibility but do NOT gate on it until those are fixed
+      # (see lint-fix PR).
+      # TODO: remove continue-on-error and comment once lint is clean.
+      - name: Lint
+        run: npm run lint
+        continue-on-error: true
+
+      - name: Build
+        run: npm run build
