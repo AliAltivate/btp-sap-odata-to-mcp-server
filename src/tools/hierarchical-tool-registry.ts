@@ -4,6 +4,8 @@ import { Logger } from "../utils/logger.js";
 import { ODataService, EntityType } from "../types/sap-types.js";
 import { z } from "zod";
 
+const DEFAULT_READ_TOP = 20;
+
 /**
  * Hierarchical Tool Registry - Solves the "tool explosion" problem with 3-level architecture
  *
@@ -90,7 +92,7 @@ export class HierarchicalSAPToolRegistry {
             "execute-sap-operation",
             {
                 title: "Level 3: Execute SAP Operation",
-                description: "[LEVEL 3 - EXECUTION] AUTHENTICATION REQUIRED: Perform CRUD operations on SAP entities using authenticated user context. Requires valid JWT token for authorization. Use get-entity-metadata (Level 2) first to understand entity schema, then call this to execute operations. Operations execute under user's SAP identity with full audit trail.",
+                description: "[LEVEL 3 - EXECUTION] AUTHENTICATION REQUIRED: Perform CRUD operations on SAP entities using authenticated user context. Requires valid JWT token for authorization. Use get-entity-metadata (Level 2) first to understand entity schema, then call this to execute operations. Operations execute under user's SAP identity with full audit trail. For read operations, control result size with topNumber: topNumber=0 for count-only queries (returns TOTAL COUNT with zero records), topNumber=5 for spot-checks, omit topNumber for the default of 20 records, topNumber=N when the exact count is known. Every read also returns the TOTAL COUNT of the full dataset.",
                 inputSchema: {
                     serviceId: z.string().describe("The SAP service ID from discover-sap-data. IMPORTANT: Use the 'id' field from the search results, NOT the 'title' field."),
                     entityName: z.string().describe("The entity name from discover-sap-data. IMPORTANT: Use the 'name' field from the results, NOT the 'entitySet' field."),
@@ -100,7 +102,7 @@ export class HierarchicalSAPToolRegistry {
                     selectString: z.string().optional().describe("OData $select query option value. Comma-separated list of property names to include in the response, without the '$select=' prefix. Example: \"Name,Status,CreatedDate\" or \"CustomerID,CustomerName\". WARNING: Not all SAP OData APIs fully support $select. If the operation fails with a $select-related error, retry WITHOUT this parameter to get all properties."),
                     expandString: z.string().optional().describe("OData $expand query option value. Comma-separated list of navigation properties to expand, without the '$expand=' prefix. Example: \"Customer,Items\" or \"OrderDetails\"."),
                     orderbyString: z.string().optional().describe("OData $orderby query option value. Specify property name and direction (asc/desc), without the '$orderby=' prefix. Examples: \"Name desc\", \"CreatedDate asc\", \"Amount desc, Name asc\"."),
-                    topNumber: z.number().optional().describe("OData $top query option value. Number of records to return (limit/page size). This will be converted to the $top parameter. Example: 10 returns top 10 records."),
+                    topNumber: z.number().optional().describe("OData $top query option value. Number of records to return (limit/page size). This will be converted to the $top parameter. Guidance: topNumber=0 for count-only queries (returns TOTAL COUNT with zero records), topNumber=5 for spot-check/existence checks, omit for the default of 20 records (exploration), topNumber=N when the exact count is known. Example: 10 returns top 10 records."),
                     skipNumber: z.number().optional().describe("OData $skip query option value. Number of records to skip (offset for pagination). This will be converted to the $skip parameter. Example: 20 skips first 20 records."),
                     useUserToken: z.boolean().optional().describe("Use the authenticated user's token for this operation. Default: true for data operations")
                 }
@@ -1091,7 +1093,7 @@ export class HierarchicalSAPToolRegistry {
             if (args.selectString) queryOptions.$select = args.selectString;
             if (args.expandString) queryOptions.$expand = args.expandString;
             if (args.orderbyString) queryOptions.$orderby = args.orderbyString;
-            if (args.topNumber) queryOptions.$top = args.topNumber;
+            if (args.topNumber !== undefined) queryOptions.$top = args.topNumber;
             if (args.skipNumber) queryOptions.$skip = args.skipNumber;
 
             // Also support legacy queryOptions object for backward compatibility
@@ -1168,8 +1170,15 @@ export class HierarchicalSAPToolRegistry {
 
             switch (operation) {
                 case 'read':
+                    if (queryOptions.$top === undefined) queryOptions.$top = DEFAULT_READ_TOP;
+                    if (service.odataVersion === 'v4') {
+                        delete queryOptions.$inlinecount;
+                        queryOptions.$count = true;
+                    } else {
+                        queryOptions.$inlinecount = 'allpages';
+                    }
                     operationDescription = `Reading ${entityName} entities`;
-                    if (queryOptions.$top) operationDescription += ` (top ${queryOptions.$top})`;
+                    operationDescription += queryOptions.$top === 0 ? ` (count-only)` : ` (top ${queryOptions.$top})`;
                     if (queryOptions.$filter) operationDescription += ` with filter: ${queryOptions.$filter}`;
 
                     response = await this.sapClient.readEntitySet(service.url, entityType.entitySet!, queryOptions, false);
@@ -1222,6 +1231,19 @@ export class HierarchicalSAPToolRegistry {
             let responseText = `SUCCESS: ${operationDescription}\n\n`;
             responseText += `== RESULT ==\n`;
             responseText += JSON.stringify(response.data, null, 2);
+
+            if (operation === 'read') {
+                const data = response.data as { d?: { __count?: string; results?: unknown[] }; value?: unknown[]; '@odata.count'?: number };
+                const totalCountRaw = service.odataVersion === 'v4' ? data?.['@odata.count'] : data?.d?.__count;
+                const totalCount = typeof totalCountRaw === 'string' ? parseInt(totalCountRaw, 10) : totalCountRaw;
+                const results = service.odataVersion === 'v4' ? data?.value : data?.d?.results;
+                if (typeof totalCount === 'number' && !isNaN(totalCount)) {
+                    responseText += `\n\nTOTAL COUNT: ${totalCount} records`;
+                    if (Array.isArray(results) && totalCount > results.length) {
+                        responseText += ` — use topNumber + skipNumber to paginate, or topNumber=0 for count-only`;
+                    }
+                }
+            }
 
             return {
                 content: [{
@@ -1607,6 +1629,13 @@ Authentication Guidance:
 
 Query Optimization:
 - Use OData query options (filterString, topNumber) to limit data
+- topNumber guidance for read operations:
+  * topNumber=0 → count-only query (returns TOTAL COUNT with zero records)
+  * topNumber=5 → spot-check / existence check
+  * topNumber omitted → default exploration (server applies $top=20)
+  * topNumber=N → when the exact count is known
+- Every read returns the TOTAL COUNT of the full dataset
+- When TOTAL COUNT > records returned, paginate with topNumber + skipNumber
 - Encourage filtering to avoid large result sets
 - Show users how to construct proper OData filters
 - IMPORTANT: selectString ($select) is NOT fully supported by all SAP OData APIs
