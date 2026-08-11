@@ -4,6 +4,7 @@
 
 ### Getting Started
 - [Local Development Guide](./LOCAL_RUN.md) - Running the server locally
+ - [MCP Client Configuration](./MCP_CLIENT_CONFIGURATION.md) - Connecting VS Code, Claude Desktop, MCP Inspector
 - [Deployment Guide](./DEPLOYMENT.md) - Deploying to SAP BTP
 
 ### Architecture & Design

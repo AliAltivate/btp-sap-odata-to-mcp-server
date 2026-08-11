@@ -324,4 +324,5 @@ This will prevent registration of the ReadEntity tool for all entities and servi
 ## ⚡ Quick Start
 
 - For local development and testing, see [LOCAL_RUN.md](./docs/LOCAL_RUN.md)
+- To connect MCP clients (VS Code, Claude Desktop, MCP Inspector), see [MCP_CLIENT_CONFIGURATION.md](./docs/MCP_CLIENT_CONFIGURATION.md)
 - For deployment to SAP BTP, see [DEPLOYMENT.md](./docs/DEPLOYMENT.md)
