@@ -24,6 +24,56 @@ import { z } from "zod";
  * This reduces AI assistant context from 200+ tools to 3, solving token overflow
  * and dramatically improving tool selection for AI assistants like Claude and Microsoft Copilot.
  */
+
+interface MinimalSearchMatch {
+    type: 'service' | 'entity';
+    score: number;
+    service: {
+        serviceId: string;
+        serviceName: string;
+        entityCount: number;
+        categories: string[];
+    };
+    entities?: Array<{ entityName: string; entitySet?: string | null }>;
+    entity?: { entityName: string; entitySet?: string | null };
+    matchReason?: string;
+}
+
+interface EntitySchema {
+    name: string;
+    entitySet?: string | null;
+    keyProperties: string[];
+    propertyCount: number;
+    capabilities: {
+        readable: boolean;
+        creatable: boolean;
+        updatable: boolean;
+        deletable: boolean;
+    };
+    properties: Array<{
+        name: string;
+        type: string;
+        nullable: boolean;
+        maxLength?: string;
+        isKey: boolean;
+    }>;
+}
+
+interface SearchMatch {
+    type: 'service' | 'entity' | 'property';
+    score: number;
+    service: {
+        id: string;
+        title: string;
+        description?: string;
+        entityCount?: number;
+        categories?: string[];
+    };
+    entities?: EntitySchema[];
+    entity?: EntitySchema;
+    matchReason?: string;
+}
+
 export class HierarchicalSAPToolRegistry {
     private serviceCategories = new Map<string, string[]>();
     private userToken?: string;
@@ -188,9 +238,9 @@ export class HierarchicalSAPToolRegistry {
 
             // Validate category
             const validCategories = ["business-partner", "sales", "finance", "procurement", "hr", "logistics", "all"];
-            let category = validCategories.includes(requestedCategory) ? requestedCategory : "all";
+            const category = validCategories.includes(requestedCategory) ? requestedCategory : "all";
 
-            let matches: any[] = [];
+            let matches: MinimalSearchMatch[] = [];
             let returnedAllServices = false;
 
             // Try to find matches
@@ -372,24 +422,8 @@ export class HierarchicalSAPToolRegistry {
      * Returns only essential fields: serviceId, serviceName, entityName
      * Optimized for LLM token efficiency
      */
-    private performMinimalSearch(query: string, category: string): Array<{
-        type: 'service' | 'entity';
-        score: number;
-        service: {
-            serviceId: string;
-            serviceName: string;
-            entityCount: number;
-            categories: string[];
-        };
-        entities?: Array<{
-            entityName: string;
-        }>;
-        entity?: {
-            entityName: string;
-        };
-        matchReason?: string;
-    }> {
-        const matches: Array<any> = [];
+    private performMinimalSearch(query: string, category: string): MinimalSearchMatch[] {
+        const matches: MinimalSearchMatch[] = [];
 
         // Search across all services
         for (const service of this.discoveredServices) {
@@ -493,8 +527,8 @@ export class HierarchicalSAPToolRegistry {
      * Extracts common search logic to avoid duplication in fallback scenario
      * Supports multi-word queries with intelligent matching
      */
-    private performCategorySearch(query: string, category: string, searchMode: 'combined' | 'separated' = 'combined'): any[] {
-        const matches: any[] = [];
+    private performCategorySearch(query: string, category: string, searchMode: 'combined' | 'separated' = 'combined'): SearchMatch[] {
+        const matches: SearchMatch[] = [];
 
         // Search across all services
         for (const service of this.discoveredServices) {
@@ -568,7 +602,7 @@ export class HierarchicalSAPToolRegistry {
                     }
 
                     // Match property names with multi-word support
-                    let matchedProperties: string[] = [];
+                    const matchedProperties: string[] = [];
                     for (const prop of entity.properties) {
                         if (this.matchesQuery(prop.name.toLowerCase(), query, searchMode)) {
                             matchedProperties.push(prop.name);
@@ -577,7 +611,7 @@ export class HierarchicalSAPToolRegistry {
                     }
 
                     if (entityScore > 0) {
-                        const match: any = {
+                        const match: SearchMatch = {
                             type: entityScore >= 0.9 ? "entity" : "property",
                             score: entityScore,
                             service: {
@@ -637,7 +671,7 @@ export class HierarchicalSAPToolRegistry {
             const validCategories = ["business-partner", "sales", "finance", "procurement", "hr", "logistics", "all"];
             let category = validCategories.includes(requestedCategory) ? requestedCategory : "all";
 
-            let matches: any[] = [];
+            let matches: SearchMatch[] = [];
             let searchMode: 'combined' | 'separated' = 'combined';
             let usedCategoryFallback = false;
             let usedSeparatedWords = false;
@@ -724,7 +758,7 @@ export class HierarchicalSAPToolRegistry {
                 responseText += `EXECUTE WITH THESE VALUES:\n`;
                 responseText += `  serviceId: "${limitedMatches[0].service.id}" (from 'service.id' in results)\n`;
                 if (limitedMatches[0].type === 'entity' || limitedMatches[0].type === 'property') {
-                    responseText += `  entityName: "${limitedMatches[0].entity.name}" (from 'entity.name' in results)\n`;
+                    responseText += `  entityName: "${limitedMatches[0].entity!.name}" (from 'entity.name' in results)\n`;
                 }
                 responseText += `  operation: read | read-single | create | update | delete\n\n`;
                 responseText += `================================================\n`;
@@ -1061,7 +1095,7 @@ export class HierarchicalSAPToolRegistry {
         try {
             const serviceId = args.serviceId as string;
             const entityName = args.entityName as string;
-            let operation = (args.operation as string)?.toLowerCase();
+            const operation = (args.operation as string)?.toLowerCase();
             // Normalize parameters: handle both flat { key1, key2, field } and nested { keys: {...}, data: {...} } formats
             const rawParameters = args.parameters as Record<string, unknown> || {};
             const parameters: Record<string, unknown> = (() => {
@@ -1073,7 +1107,8 @@ export class HierarchicalSAPToolRegistry {
                 }
                 if (data && typeof data === 'object' && !Array.isArray(data)) {
                     // Mixed format: { key1: val1, data: { field: val } }
-                    const { data: _data, ...rest } = rawParameters;
+                    const rest: Record<string, unknown> = { ...rawParameters };
+                    delete rest.data;
                     return { ...rest, ...(data as Record<string, unknown>) };
                 }
                 return rawParameters;
