@@ -21,6 +21,7 @@
     "inspect": "npx @modelcontextprotocol/inspector",
     "lint": "eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",
+    "test": "node --test test/metadata-parser.test.js",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.ts\"",
     "build:btp": "mbt build",

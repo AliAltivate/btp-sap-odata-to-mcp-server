@@ -253,13 +253,40 @@ export class SAPDiscoveryService {
         };
     }
 
+    // Namespace-prefixed documents (e.g. <edm:EntityType>) are invisible to bare-tag CSS
+    // selectors, so fall back to matching the local name after any prefix. jsdom has no XPath.
+    private queryElements(root: Document | Element, selector: string): Element[] {
+        const results: Element[] = [];
+        root.querySelectorAll(selector).forEach((el: Element) => results.push(el));
+
+        const parts = selector.toLowerCase().split(/\s+/);
+        root.querySelectorAll('*').forEach((el: Element) => {
+            const localName = (el.tagName.split(':').pop() || '').toLowerCase();
+            if (localName !== parts[parts.length - 1]) return;
+
+            let ancestor = el.parentElement;
+            for (let i = parts.length - 2; i >= 0; i--) {
+                while (ancestor && ancestor !== root) {
+                    const ancestorName = (ancestor.tagName.split(':').pop() || '').toLowerCase();
+                    if (ancestorName === parts[i]) break;
+                    ancestor = ancestor.parentElement;
+                }
+                if (!ancestor || ancestor === root) return;
+                ancestor = ancestor.parentElement;
+            }
+            results.push(el);
+        });
+
+        return results.filter((el, index) => results.indexOf(el) === index);
+    }
+
     private extractEntityTypes(xmlDoc: Document, entitySets: Array<{ [key: string]: string | boolean | null }>): EntityType[] {
         const entityTypes: EntityType[] = [];
         // Maps FQN → EntityType and baseTypeFQN for second-pass inheritance resolution
         const fqnToEntityType = new Map<string, EntityType>();
         const derivedToBase = new Map<string, string>(); // derivedFQN → baseFQN
 
-        const nodes = xmlDoc.querySelectorAll("EntityType");
+        const nodes = this.queryElements(xmlDoc, "EntityType");
 
         nodes.forEach((node: Element) => {
             const entitySet = entitySets.find(entitySet=>(entitySet.entitytype as string)?.split(".").pop() === node.getAttribute("Name"));
@@ -279,7 +306,7 @@ export class SAPDiscoveryService {
             };
 
             // Extract properties
-            const propNodes = node.querySelectorAll("Property");
+            const propNodes = this.queryElements(node, "Property");
             propNodes.forEach((propNode: Element) => {
                 entityType.properties.push({
                     name: propNode.getAttribute("Name") || '',
@@ -291,7 +318,7 @@ export class SAPDiscoveryService {
 
             // Extract keys (lowercase selector required: JSDOM stores tagNames in uppercase
             // and its CSS engine fails on mixed-case compound selectors like "Key PropertyRef")
-            const keyNodes = node.querySelectorAll("key propertyref");
+            const keyNodes = this.queryElements(node, "key propertyref");
             keyNodes.forEach((keyNode: Element) => {
                 entityType.keys.push(keyNode.getAttribute("Name") || '');
             });
@@ -330,7 +357,7 @@ export class SAPDiscoveryService {
 
     private extractEntitySets(xmlDoc: Document): Array<{ [key: string]: string | boolean | null }> {
         const entitySets: Array< { [key: string]: string | boolean | null }> = [];
-        const nodes = xmlDoc.querySelectorAll("EntitySet");
+        const nodes = this.queryElements(xmlDoc, "EntitySet");
 
     nodes.forEach((node: Element) => {
             const entityset: { [key: string]: string | boolean | null } = {};
@@ -351,7 +378,7 @@ export class SAPDiscoveryService {
     }
 
     private extractNamespace(xmlDoc: Document): string {
-        const schemaNode = xmlDoc.querySelector("Schema");
+        const schemaNode = this.queryElements(xmlDoc, "Schema")[0];
         return schemaNode?.getAttribute("Namespace") || '';
     }
 }
