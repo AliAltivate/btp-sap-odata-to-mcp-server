@@ -176,7 +176,7 @@ export class AuthService {
             }
 
             // Skip if XSUAA is not configured (development mode)
-            if (!this.xsuaaCredentials) {
+            if (!this.isConfigured()) {
                 this.logger.debug('XSUAA not configured, skipping authentication');
                 return next();
             }
@@ -184,6 +184,7 @@ export class AuthService {
             const authHeader = req.headers.authorization;
             if (!authHeader || !authHeader.startsWith('Bearer ')) {
                 const baseUrl = `${req.protocol}://${req.get('host')}`;
+                res.setHeader('WWW-Authenticate', `Bearer realm="btp-sap-odata-mcp", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`);
                 return res.status(401).json({
                     error: 'Authentication Required',
                     message: 'This SAP OData MCP server requires OAuth 2.0 authentication',
@@ -224,6 +225,7 @@ export class AuthService {
             } catch (error) {
                 this.logger.error('Authentication failed:', error);
                 const baseUrl = `${req.protocol}://${req.get('host')}`;
+                res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
                 return res.status(401).json({
                     error: 'Token Validation Failed',
                     message: 'The provided JWT token is invalid or expired',
@@ -261,7 +263,7 @@ export class AuthService {
                 return next();
             }
 
-            if (!this.xsuaaCredentials) {
+            if (!this.isConfigured()) {
                 return next();
             }
 
@@ -308,10 +310,16 @@ export class AuthService {
     }
 
     /**
-     * Check if XSUAA is configured
+     * Check if XSUAA is configured with usable credentials.
+     * An empty/placeholder credentials object (e.g. an empty xsuaa block in
+     * default-env.json) does not count as configured.
      */
     isConfigured(): boolean {
-        return this.xsuaaCredentials !== null;
+        if (!this.xsuaaCredentials) {
+            return false;
+        }
+        const creds = this.xsuaaCredentials as Record<string, unknown>;
+        return Boolean(creds.url && creds.clientid && creds.clientsecret);
     }
 
     /**

@@ -15,6 +15,7 @@ import { SAPDiscoveryService } from './services/sap-discovery.js';
 import { ODataService } from './types/sap-types.js';
 import { ServiceDiscoveryConfigService } from './services/service-discovery-config.js';
 import { AuthService, AuthRequest } from './services/auth-service.js';
+import { LocalAuthService } from './services/local-auth-service.js';
 
 // Global type extensions
 declare global {
@@ -48,6 +49,7 @@ const sapClient = new SAPClient(destinationService, logger);
 const sapDiscoveryService = new SAPDiscoveryService(sapClient, logger, config);
 const serviceConfigService = new ServiceDiscoveryConfigService(config, logger);
 const authService = new AuthService(logger, config);
+const localAuth = new LocalAuthService(logger);
 let discoveredServices: ODataService[] = [];
 
 // Session storage for HTTP transport with user context
@@ -407,22 +409,60 @@ export function createApp(): express.Application {
         res.status(200).end();
     });
 
-    // OAuth Discovery Endpoints - RFC 8414 and OpenID Connect Discovery compliant
+    // OAuth Discovery Endpoints - RFC 8414, RFC 9728 and OpenID Connect Discovery compliant
+
+    // OAuth Protected Resource Metadata (RFC 9728) - required by the MCP
+    // authorization spec so MCP clients can discover this server's OAuth setup.
+    app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (req, res) => {
+        const baseUrl = getBaseUrl(req);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.json({
+            resource: `${baseUrl}/mcp`,
+            authorization_servers: [baseUrl],
+            bearer_methods_supported: ['header'],
+            scopes_supported: [],
+            resource_documentation: `${baseUrl}/docs`
+        });
+    });
 
     // OAuth 2.0 Authorization Server Metadata (RFC 8414) - Support both with and without /mcp suffix
     app.get(['/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/mcp'], (req, res) => {
         try {
+            const baseUrl = getBaseUrl(req);
+
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+
+            // Without XSUAA credentials, serve a local development authorization
+            // server so MCP clients can still complete the standard OAuth flow.
             if (!authService.isConfigured()) {
-                return res.status(501).json({
-                    error: 'OAuth not configured',
-                    message: 'XSUAA service is not configured for this deployment',
-                    setup_required: 'Bind XSUAA service to this application'
+                return res.json({
+                    issuer: baseUrl,
+                    authorization_endpoint: `${baseUrl}/oauth/authorize`,
+                    token_endpoint: `${baseUrl}/oauth/token`,
+                    registration_endpoint: `${baseUrl}/oauth/client-registration`,
+                    response_types_supported: ['code'],
+                    grant_types_supported: ['authorization_code', 'refresh_token'],
+                    token_endpoint_auth_methods_supported: ['none'],
+                    registration_endpoint_auth_methods_supported: ['none'],
+                    code_challenge_methods_supported: ['S256'],
+                    service_documentation: `${baseUrl}/docs`,
+                    'x-mcp-server': {
+                        name: 'btp-sap-odata-to-mcp-server',
+                        version: '2.0.0',
+                        mcp_endpoint: `${baseUrl}/mcp`,
+                        authentication_required: true
+                    },
+                    'x-local-development-mode': {
+                        active: true,
+                        message: 'XSUAA service is not configured; this server acts as a local development OAuth authorization server. Bind an XSUAA service for production authentication.'
+                    }
                 });
             }
 
             const xsuaaMetadata = authService.getXSUAADiscoveryMetadata()!;
             // const appScopes = authService.getApplicationScopes();
-            const baseUrl = getBaseUrl(req);
             const discoveryMetadata = {
                 // Core OAuth 2.0 Authorization Server Metadata
                 issuer: xsuaaMetadata.issuer,
@@ -548,13 +588,36 @@ export function createApp(): express.Application {
         }
     });
 
-    // Static Client Registration Endpoint (RFC 7591 alternative for XSUAA)
+    // Dynamic/Static Client Registration Endpoint (RFC 7591)
     app.post('/oauth/client-registration', (req, res) => {
         try {
+            const requestedRedirectUris = Array.isArray(req.body?.redirect_uris)
+                ? req.body.redirect_uris.filter((uri: unknown): uri is string => typeof uri === 'string' && uri.length > 0)
+                : [];
+
+            // Without XSUAA, register a local development client so MCP clients
+            // can complete dynamic client registration locally.
             if (!authService.isConfigured()) {
-                return res.status(501).json({
-                    error: 'OAuth not configured',
-                    message: 'XSUAA service is not configured for this deployment'
+                if (requestedRedirectUris.length === 0) {
+                    return res.status(400).json({
+                        error: 'invalid_client_metadata',
+                        error_description: 'redirect_uris is required and must contain at least one redirect URI'
+                    });
+                }
+                const baseUrl = getBaseUrl(req);
+                const localClient = localAuth.registerClient(requestedRedirectUris, req.body?.client_name);
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+                return res.json({
+                    client_id: localClient.clientId,
+                    client_id_issued_at: Math.floor(localClient.createdAt / 1000),
+                    client_secret_expires_at: 0,
+                    redirect_uris: localClient.redirectUris,
+                    grant_types: ['authorization_code', 'refresh_token'],
+                    response_types: ['code'],
+                    client_name: localClient.clientName || 'MCP local development client',
+                    client_uri: baseUrl,
+                    token_endpoint_auth_method: 'none'
                 });
             }
 
@@ -579,6 +642,12 @@ export function createApp(): express.Application {
 
             const baseUrl = getBaseUrl(req);
 
+            // Remember URIs registered for the static XSUAA client so the
+            // authorize endpoint can accept them.
+            for (const uri of requestedRedirectUris) {
+                localAuth.allowRedirectUri(uri);
+            }
+
             // Return static client registration response per RFC 7591
             const clientRegistrationResponse = {
                 client_id: clientCredentials.client_id,
@@ -586,10 +655,11 @@ export function createApp(): express.Application {
                 client_id_issued_at: Math.floor(Date.now() / 1000),
                 client_secret_expires_at: 0, // Never expires for static clients
 
-                // OAuth 2.0 Client Metadata
-                redirect_uris: [
-                    `${baseUrl}/oauth/callback`
-                ],
+                // OAuth 2.0 Client Metadata - echo the redirect URIs the client
+                // registered with (RFC 7591 section 3.2.1); MCP clients rely on this.
+                redirect_uris: requestedRedirectUris.length > 0
+                    ? requestedRedirectUris
+                    : [`${baseUrl}/oauth/callback`],
                 grant_types: [
                     'authorization_code',
                     'refresh_token'
@@ -641,9 +711,16 @@ export function createApp(): express.Application {
     app.get('/oauth/client-registration', (req, res) => {
         try {
             if (!authService.isConfigured()) {
-                return res.status(501).json({
-                    error: 'OAuth not configured',
-                    message: 'XSUAA service is not configured for this deployment'
+                const baseUrl = getBaseUrl(req);
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'public, max-age=3600');
+                return res.json({
+                    registration_endpoint: `${baseUrl}/oauth/client-registration`,
+                    client_registration_types_supported: ['dynamic'],
+                    registration_endpoint_auth_methods_supported: ['none'],
+                    static_client_available: false,
+                    local_development_mode: true,
+                    message: 'POST client metadata (including redirect_uris) to this endpoint to register a local development client.'
                 });
             }
 
@@ -779,32 +856,62 @@ export function createApp(): express.Application {
         }
     });
 
-    // OAuth endpoints for XSUAA authentication
+    // OAuth endpoints for XSUAA authentication (local development flow when XSUAA is absent)
     app.get('/oauth/authorize', (req, res) => {
         logger.info(`Start OAuth authorization flow`);
         try {
-            if (!authService.isConfigured()) {
-                return res.status(501).json({
-                    error: 'OAuth not configured',
-                    message: 'XSUAA service is not configured for this deployment'
-                });
-            }
-
             const state = req.query.state as string || randomUUID();
             const baseUrl = getBaseUrl(req);
-            const mcpRedirectUri = req.query.redirect_uri as string;// || baseUrl;
-            const authUrl = authService.getAuthorizationUrl(state, baseUrl);
-            const mcpCodeChallenge = req.query.code_challenge as string;
-            const mcpCodeChallengeMethod = req.query.code_challenge_method as string;
+            const mcpRedirectUri = req.query.redirect_uri as string | undefined;
+            const clientId = req.query.client_id as string | undefined;
+            const mcpCodeChallenge = req.query.code_challenge as string | undefined;
+            const mcpCodeChallengeMethod = req.query.code_challenge_method as string | undefined;
 
-
+            // redirect_uri is required for an authorization request (RFC 6749 section 4.1.1).
+            // MCP clients send it automatically after dynamic client registration; a plain
+            // browser visit without parameters cannot start a flow.
             if (!mcpRedirectUri) {
                 return res.status(400).json({
-                    error: 'Missing redirect_uri parameter',
-                    message: 'MCP Inspector redirect URI is required'
+                    error: 'invalid_request',
+                    error_description: 'Missing required parameter: redirect_uri',
+                    message: 'This endpoint starts an OAuth authorization code flow and requires a redirect_uri. MCP clients (MCP Inspector, Claude Desktop) discover it via /.well-known/oauth-authorization-server and send all parameters automatically.',
+                    example: `${baseUrl}/oauth/authorize?response_type=code&client_id=<client_id>&redirect_uri=<url-encoded-redirect-uri>&code_challenge=<S256-challenge>&code_challenge_method=S256&state=<state>`
                 });
             }
 
+            let parsedRedirectUri: URL;
+            try {
+                parsedRedirectUri = new URL(mcpRedirectUri);
+            } catch {
+                return res.status(400).json({
+                    error: 'invalid_request',
+                    error_description: 'redirect_uri must be a valid absolute URL'
+                });
+            }
+
+            if (!authService.isConfigured()) {
+                // Local development mode: act as a standalone authorization server and
+                // issue a local authorization code directly (auto-approve).
+                if (!localAuth.isAcceptableRedirectUri(mcpRedirectUri, clientId)) {
+                    return res.status(400).json({
+                        error: 'invalid_request',
+                        error_description: 'redirect_uri is neither registered for this client nor an http loopback URI'
+                    });
+                }
+
+                const code = localAuth.createAuthorizationCode({
+                    clientId,
+                    redirectUri: mcpRedirectUri,
+                    codeChallenge: mcpCodeChallenge,
+                    codeChallengeMethod: mcpCodeChallengeMethod
+                });
+
+                parsedRedirectUri.searchParams.set('code', code);
+                parsedRedirectUri.searchParams.set('state', state);
+
+                logger.info(`Local dev OAuth: issued authorization code, redirecting to ${mcpRedirectUri}`);
+                return res.redirect(parsedRedirectUri.toString());
+            }
 
             // Store mapping in a simple in-memory store (you might want to use Redis in production)
             if (!globalThis.mcpProxyStates) {
@@ -827,6 +934,7 @@ export function createApp(): express.Application {
 
             logger.info(`MCP OAuth proxy initiated for redirect: ${mcpRedirectUri}`);
 
+            const authUrl = authService.getAuthorizationUrl(state, baseUrl);
             logger.info(`Authorize proxy redirecting to : ${authUrl}`);
             res.redirect(authUrl);
         } catch (error) {
@@ -840,14 +948,52 @@ export function createApp(): express.Application {
         logger.info(`Start OAuth token exchange flow - grant_type: ${req.body?.grant_type}`);
         const baseUrl = getBaseUrl(req);
         try {
+            const grantType = req.body?.grant_type;
+
+            // Local development mode: exchange locally issued authorization codes
+            // (with PKCE verification) instead of proxying to XSUAA.
             if (!authService.isConfigured()) {
-                return res.status(501).json({
-                    error: 'oauth_not_configured',
-                    error_description: 'XSUAA service is not configured for this deployment'
-                });
+                try {
+                    if (grantType === 'refresh_token' || (!req.body?.code && req.body?.refresh_token)) {
+                        const refreshToken = req.body?.refresh_token;
+                        if (!refreshToken) {
+                            return res.status(400).json({
+                                error: 'invalid_request',
+                                error_description: 'Missing required parameter: refresh_token'
+                            });
+                        }
+                        const refreshed = localAuth.refreshAccessToken(refreshToken);
+                        if (!refreshed) {
+                            return res.status(400).json({
+                                error: 'invalid_grant',
+                                error_description: 'Unknown refresh token'
+                            });
+                        }
+                        return res.json({ ...refreshed, token_type: 'Bearer' });
+                    }
+
+                    const code = req.body?.code;
+                    if (!code) {
+                        return res.status(400).json({
+                            error: 'invalid_request',
+                            error_description: 'Missing required parameter: code'
+                        });
+                    }
+                    const localTokens = localAuth.exchangeAuthorizationCode({
+                        code,
+                        redirectUri: req.body?.redirect_uri,
+                        codeVerifier: req.body?.code_verifier
+                    });
+                    return res.json({ ...localTokens, token_type: 'Bearer' });
+                } catch (error) {
+                    logger.error('Local dev token exchange failed:', error);
+                    return res.status(400).json({
+                        error: 'invalid_grant',
+                        error_description: error instanceof Error ? error.message : 'Token exchange failed'
+                    });
+                }
             }
 
-            const grantType = req.body?.grant_type;
             let tokenData;
 
             if (grantType === 'authorization_code' || req.body?.code) {
@@ -951,16 +1097,12 @@ export function createApp(): express.Application {
             }
 
             const callbackUrl = new URL(mcpInfo.mcpRedirectUri);
-
-            // Use fragment-based response (implicit flow style) for better compatibility
-            const params = new URLSearchParams({
-                code,
-                state
-            }).toString();
+            callbackUrl.searchParams.set('code', code);
+            callbackUrl.searchParams.set('state', state);
 
             logger.info(`MCP Inspector OAuth proxy successful, redirecting to: ${mcpInfo.mcpRedirectUri}`);
-            logger.info(`Callback redirect URL: ${callbackUrl.toString()}?${new URLSearchParams(params)}`);
-            return res.redirect(`${callbackUrl.toString()}?${new URLSearchParams(params)}`);
+            logger.info(`Callback redirect URL: ${callbackUrl.toString()}`);
+            return res.redirect(callbackUrl.toString());
 
 
         } catch (error) {
@@ -1019,6 +1161,7 @@ export function createApp(): express.Application {
                 'POST /mcp': 'Main MCP communication endpoint',
                 'DELETE /mcp': 'Session termination endpoint',
                 'GET /docs': 'This API documentation',
+                'GET /.well-known/oauth-protected-resource': 'OAuth Protected Resource Metadata (RFC 9728)',
                 'GET /.well-known/oauth-authorization-server': 'OAuth 2.0 Authorization Server Metadata (RFC 8414)',
                 'GET /.well-known/openid_configuration': 'OpenID Connect Discovery Configuration',
                 'GET /oauth/.well-known/oauth_metadata': 'Custom OAuth metadata with MCP integration info',

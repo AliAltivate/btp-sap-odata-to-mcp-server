@@ -20,9 +20,17 @@ export class DestinationService {
             xsenv.loadEnv();
             this.vcapServices = xsenv.getServices({
                 destination: { label: 'destination' },
-                connectivity: { label: 'connectivity' },
-                xsuaa: { label: 'xsuaa' }
+                connectivity: { label: 'connectivity' }
             });
+
+            // XSUAA is optional: without it the OAuth endpoints fall back to a
+            // local development flow instead of failing server startup.
+            try {
+                const xsuaaServices = xsenv.getServices({ xsuaa: { label: 'xsuaa' } });
+                this.vcapServices.xsuaa = xsuaaServices.xsuaa;
+            } catch {
+                this.logger.warn('No XSUAA service found; OAuth will run in local development mode');
+            }
 
             this.logger.info('Destination service initialized successfully');
 
